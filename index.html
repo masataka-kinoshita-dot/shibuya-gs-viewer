@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>スクランブル交差点 — Gaussian Splat Viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d10; color: #e8e8e8;
+    font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; overflow: hidden;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; }
+  .panel { position: fixed; z-index: 10; background: rgba(12,14,18,.78); backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.08); border-radius: 10px; font-size: 12px; }
+  .muted { color: #9aa3ad; }
+  select, button { font: inherit; background: #1c2129; color: #e8e8e8; border: 1px solid #333a45; border-radius: 6px; padding: 4px 8px; }
+  /* 左上: タイトルと読み込み状況 */
+  #hud { top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); padding: 8px 12px; min-width: 180px; }
+  #hud h1 { font-size: 13px; margin: 0; font-weight: 600; }
+  #bar { height: 3px; background: rgba(255,255,255,.1); border-radius: 2px; margin: 6px 0 4px; overflow: hidden; }
+  #bar > div { height: 100%; width: 0; background: #4da3ff; transition: width .2s; }
+  #hud.done #bar, #hud.done #status { display: none; }
+  /* 右上: 設定（アコーディオン） */
+  #settings { top: calc(10px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); width: 270px;
+    max-height: calc(100dvh - 120px); overflow-y: auto; }
+  details > summary { list-style: none; cursor: pointer; padding: 8px 12px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::after { content: "▸"; color: #9aa3ad; transition: transform .15s; }
+  details[open] > summary::after { transform: rotate(90deg); }
+  #settings > details > summary { font-size: 13px; }
+  .body { padding: 0 12px 10px; }
+  .sub { border-top: 1px solid rgba(255,255,255,.08); }
+  .sub > summary { font-weight: 500; font-size: 12px; padding: 7px 12px; }
+  .row { display: grid; grid-template-columns: 78px 1fr 40px; align-items: center; gap: 6px; margin-top: 6px; }
+  input[type=range] { width: 100%; accent-color: #4da3ff; height: 22px; }
+  .val { text-align: right; color: #9aa3ad; font-variant-numeric: tabular-nums; }
+  .btns { display: flex; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid rgba(255,255,255,.08); }
+  /* 左下: 操作方法 */
+  #help { bottom: calc(10px + env(safe-area-inset-bottom)); right: calc(10px + env(safe-area-inset-right)); max-width: 300px; }
+  #help .body { line-height: 1.8; color: #c5ccd4; }
+  #help kbd { background: #1c2129; border: 1px solid #333a45; border-radius: 4px; padding: 0 4px; font-family: inherit; }
+  .touch-only { display: none; }
+  /* スマホ用コントローラ */
+  #joy { position: fixed; z-index: 11; left: calc(24px + env(safe-area-inset-left)); bottom: calc(24px + env(safe-area-inset-bottom));
+    width: 120px; height: 120px; border-radius: 50%; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18); touch-action: none; display: none; }
+  #joy .knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%;
+    background: rgba(255,255,255,.35); pointer-events: none; }
+  #updown { position: fixed; z-index: 11; right: calc(20px + env(safe-area-inset-right)); bottom: calc(80px + env(safe-area-inset-bottom));
+    display: none; flex-direction: column; gap: 10px; }
+  #updown button { width: 54px; height: 54px; border-radius: 50%; font-size: 13px; background: rgba(28,33,41,.75); touch-action: none; }
+  body.touch #joy { display: block; }
+  body.touch #updown { display: flex; }
+  body.touch .touch-only { display: block; }
+  body.touch .mouse-only { display: none; }
+  body.touch #help { bottom: auto; top: calc(56px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); right: auto; }
+  @media (max-width: 600px) {
+    #hud { min-width: 0; }
+    #settings { width: auto; max-height: 62dvh; }
+    #settings:has(#settingsRoot[open]) { left: calc(10px + env(safe-area-inset-left)); width: auto; z-index: 12; }
+    .row { grid-template-columns: 84px 1fr 44px; margin-top: 10px; }
+    input[type=range] { height: 28px; }
+  }
+</style>
+<script>
+// Claude が渋谷の夜景に合わせて決めた初期補正（スライダーで変更可。「リセット」でここに戻る）
+window.GRADE_PRESET = { exposure: 0.25, shadows: 0.15, contrast: 1.04, r: 0.98, g: 0.995, b: 1.04,
+  satR: 0.8, satY: 0.9, satB: 1.15, satDark: 0.35 };
+</script>
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three.module.js",
+  "three/addons/": "./vendor/addons/",
+  "@sparkjsdev/spark": "./vendor/spark.module.js"
+} }
+</script>
+</head>
+<body>
+<div id="hud" class="panel">
+  <h1>スクランブル交差点</h1>
+  <div id="bar"><div></div></div>
+  <div id="status" class="muted">準備中…</div>
+</div>
+<div id="settings" class="panel">
+  <details id="settingsRoot"><summary>⚙ 設定</summary>
+    <details class="sub"><summary>画質</summary><div class="body">
+      <select id="quality" style="width:100%">
+        <option value="3">プレビュー（約72万点・41MB）</option>
+        <option value="4">中（約145万点・82MB）</option>
+        <option value="5">高（約290万点・165MB）</option>
+        <option value="6">最高（約1160万点・340MB）</option>
+      </select>
+      <div id="stats" class="muted" style="margin-top:6px"></div>
+    </div></details>
+      <details class="sub"><summary>色調補正：基本</summary><div class="body">
+    <div class="row"><label>露出</label><input type="range" id="g_exposure" min="-2" max="2" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>暗部</label><input type="range" id="g_shadows" min="-1" max="1" step="0.02"><span class="val"></span></div>
+    <div class="row"><label>コントラスト</label><input type="range" id="g_contrast" min="0.5" max="1.5" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>彩度</label><input type="range" id="g_saturation" min="0" max="2" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>色温度</label><input type="range" id="g_temp" min="-100" max="100" step="1"><span class="val"></span></div>
+    <div class="row"><label>ティント</label><input type="range" id="g_tint" min="-100" max="100" step="1"><span class="val"></span></div>
+      </div></details>
+      <details class="sub"><summary>カラーバランス（RGB）</summary><div class="body">
+    <div class="row"><label>赤 R</label><input type="range" id="g_r" min="0.5" max="1.5" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>緑 G</label><input type="range" id="g_g" min="0.5" max="1.5" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>青 B</label><input type="range" id="g_b" min="0.5" max="1.5" step="0.01"><span class="val"></span></div>
+      </div></details>
+      <details class="sub"><summary>色ごとの彩度</summary><div class="body">
+    <div class="row"><label>赤</label><input type="range" id="g_satR" min="0" max="2" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>黄</label><input type="range" id="g_satY" min="0" max="2" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>緑</label><input type="range" id="g_satG" min="0" max="2" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>青</label><input type="range" id="g_satB" min="0" max="2" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>暗部の色</label><input type="range" id="g_satDark" min="0" max="1" step="0.01"><span class="val"></span></div>
+      </div></details>
+    <div class="btns"><button id="g_reset">色をリセット</button><button id="g_compare">押して元と比較</button></div>
+  </details>
+</div>
+<details id="help" class="panel"><summary>操作方法</summary><div class="body">
+  <div class="mouse-only">ドラッグ: 見回す<br><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>・矢印: 移動<br><kbd>Q</kbd>/<kbd>E</kbd>: 左/右に回転<br><kbd>V</kbd>/<kbd>C</kbd>: 上/下<br><kbd>Shift</kbd>: 速く ／ ホイール: 前後<br><kbd>R</kbd>: スタート位置へ</div>
+  <div class="touch-only">1本指で画面をなぞる: 見回す<br>左下のスティック: 移動<br>右下の ▲▼: 高さ<br>2本指でピンチ: 前後に移動</div>
+</div></details>
+<div id="joy"><div class="knob"></div></div>
+<div id="updown"><button id="btnUp">▲</button><button id="btnDown">▼</button></div>
+
+<script type="module">
+import * as THREE from "three";
+import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+
+const DATA = "./data/";
+const MANIFEST = DATA + encodeURIComponent("スクランブル交差点.lcc2");
+const params = new URLSearchParams(location.search);
+const PREVIEW_DEPTH = 3;
+const CONCURRENCY = 3;
+
+const $status = document.getElementById("status");
+const $stats = document.getElementById("stats");
+const $bar = document.querySelector("#bar > div");
+const $quality = document.getElementById("quality");
+
+// ---------- three / spark setup ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Number(params.get("dpr") ?? 1));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.05, 20000);
+const spark = new SparkRenderer({ renderer });
+scene.add(spark);
+
+// LCC2 は Z-up（EPSG座標系）。three.js の Y-up に合わせて回転。
+const world = new THREE.Group();
+world.rotation.x = -Math.PI / 2;
+scene.add(world);
+
+// ---------- 操作（自前の歩行コントロール） ----------
+// ドラッグ: 見回し ／ WASD・矢印: 移動 ／ Q・E: 左右回転 ／ C: 下・V: 上 ／ Shift: 速く ／ ホイール: 前後 ／ R: リセット
+const look = { yaw: 0, pitch: 0 };
+const keys = new Set();
+const MOVE_SPEED = 4, TURN_SPEED = 1.6, DRAG_SENS = 0.004;
+const canvas = renderer.domElement;
+const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+if (isTouch) document.body.classList.add("touch");
+// 画面ドラッグ（1本）で見回し、2本でピンチ前後
+const pointers = new Map();
+let pinchDist = 0;
+canvas.addEventListener("pointerdown", (e) => {
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  canvas.setPointerCapture(e.pointerId);
+  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchDist = Math.hypot(a.x - b.x, a.y - b.y); }
+  document.getElementById("settingsRoot").open && isTouch && (document.getElementById("settingsRoot").open = false);
+});
+canvas.addEventListener("pointermove", (e) => {
+  const prev = pointers.get(e.pointerId);
+  if (!prev) return;
+  const cur = { x: e.clientX, y: e.clientY };
+  pointers.set(e.pointerId, cur);
+  if (pointers.size === 1) {
+    const sens = isTouch ? DRAG_SENS * 1.3 : DRAG_SENS;
+    look.yaw += (cur.x - prev.x) * sens;
+    look.pitch = THREE.MathUtils.clamp(look.pitch - (cur.y - prev.y) * sens, -1.5, 1.5);
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    camera.position.addScaledVector(fwd, (d - pinchDist) * 0.02);
+    pinchDist = d;
+  }
+});
+const endDrag = (e) => { pointers.delete(e.pointerId); try { canvas.releasePointerCapture(e.pointerId); } catch {} };
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+// 仮想スティック
+const joy = { x: 0, y: 0, id: null };
+const $joy = document.getElementById("joy"), $knob = $joy.querySelector(".knob");
+function joyMove(e) {
+  const r = $joy.getBoundingClientRect(), R = r.width / 2;
+  let dx = e.clientX - (r.left + R), dy = e.clientY - (r.top + R);
+  const len = Math.hypot(dx, dy), max = R - 10;
+  if (len > max) { dx *= max / len; dy *= max / len; }
+  joy.x = dx / max; joy.y = dy / max;
+  $knob.style.transform = `translate(${dx}px, ${dy}px)`;
+}
+$joy.addEventListener("pointerdown", (e) => { joy.id = e.pointerId; $joy.setPointerCapture(e.pointerId); joyMove(e); e.preventDefault(); });
+$joy.addEventListener("pointermove", (e) => { if (e.pointerId === joy.id) joyMove(e); });
+const joyEnd = (e) => { if (e.pointerId !== joy.id) return; joy.id = null; joy.x = joy.y = 0; $knob.style.transform = ""; };
+$joy.addEventListener("pointerup", joyEnd); $joy.addEventListener("pointercancel", joyEnd);
+// 高さボタン（押している間）
+const hold = { up: false, down: false };
+for (const [id, k] of [["btnUp", "up"], ["btnDown", "down"]]) {
+  const el = document.getElementById(id);
+  el.addEventListener("pointerdown", (e) => { hold[k] = true; el.setPointerCapture(e.pointerId); e.preventDefault(); });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) el.addEventListener(ev, () => { hold[k] = false; });
+}
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  camera.position.addScaledVector(fwd, -e.deltaY * 0.01);
+}, { passive: false });
+addEventListener("keydown", (e) => { if (e.target.tagName !== "SELECT") keys.add(e.code); });
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("blur", () => keys.clear());
+const euler = new THREE.Euler(0, 0, 0, "YXZ");
+function updateControls(dt) {
+  if (keys.has("KeyQ")) look.yaw += TURN_SPEED * dt;   // 左回転
+  if (keys.has("KeyE")) look.yaw -= TURN_SPEED * dt;   // 右回転
+  euler.set(look.pitch, look.yaw, 0);
+  camera.quaternion.setFromEuler(euler);
+  const mv = new THREE.Vector3();
+  if (keys.has("KeyW") || keys.has("ArrowUp")) mv.z -= 1;
+  if (keys.has("KeyS") || keys.has("ArrowDown")) mv.z += 1;
+  if (keys.has("KeyA") || keys.has("ArrowLeft")) mv.x -= 1;
+  if (keys.has("KeyD") || keys.has("ArrowRight")) mv.x += 1;
+  mv.x += joy.x; mv.z += joy.y;
+  // 水平移動は向き（yaw）だけに沿わせる
+  mv.applyAxisAngle(new THREE.Vector3(0, 1, 0), look.yaw);
+  if (keys.has("KeyV")) mv.y += 1;
+  if (keys.has("KeyC")) mv.y -= 1;
+  if (hold.up) mv.y += 1;
+  if (hold.down) mv.y -= 1;
+  if (mv.lengthSq() > 0) {
+    const sp = MOVE_SPEED * (keys.has("ShiftLeft") || keys.has("ShiftRight") ? 3 : 1);
+    camera.position.addScaledVector(mv.lengthSq() > 1 ? mv.normalize() : mv, sp * dt);
+  }
+}
+scene.add(camera);
+
+let resizePost = null;
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  resizePost?.();
+});
+
+// ---------- manifest ----------
+const manifest = await (await fetch(MANIFEST)).json();
+const files = manifest.root.splatFiles;
+const byDepth = {};
+for (const f of files) {
+  const name = f.split("/").pop().replace(".spz", "");
+  if (name === "env") continue;
+  const depth = name.split("_").length - 1;
+  (byDepth[depth] ??= []).push(f);
+}
+
+// 環境（空など遠景）スプラット
+const envFile = files.find((f) => f.endsWith("env.spz"));
+if (envFile && params.get("env") !== "0") {
+  world.add(new SplatMesh({ url: DATA + envFile }));
+}
+
+// スタート位置: スキャン時の軌跡（poses.json）から
+let startPos = new THREE.Vector3(0, 2, 0), startTarget = new THREE.Vector3(0, 2, -1);
+try {
+  const poses = (await (await fetch(DATA + "info/poses.json")).json()).poses;
+  const toY = (t) => new THREE.Vector3(t[0], t[2], -t[1]); // Z-up -> Y-up
+  const p0 = toY(poses[0].T);
+  const p1 = toY(poses[Math.min(poses.length - 1, 150)].T);
+  startPos = p0.clone().add(new THREE.Vector3(0, 0.3, 0));
+  startTarget = p1.clone().add(new THREE.Vector3(0, 0.3, 0));
+  if (startPos.distanceTo(startTarget) < 0.5) startTarget = startPos.clone().add(new THREE.Vector3(0, 0, -1));
+} catch (e) { console.warn("poses.json を読めませんでした", e); }
+function resetView() {
+  camera.position.copy(startPos);
+  const d = startTarget.clone().sub(startPos);
+  look.yaw = Math.atan2(-d.x, -d.z);
+  look.pitch = 0;
+}
+resetView();
+addEventListener("keydown", (e) => { if (e.code === "KeyR") resetView(); });
+
+// ---------- loading ----------
+const layers = {}; // depth -> SplatMesh[]
+let loadToken = 0;
+
+function setProgress(done, total, label) {
+  $bar.style.width = `${Math.round((done / total) * 100)}%`;
+  $status.textContent = `${label} ${done}/${total} タイル`;
+}
+
+async function loadDepth(depth, label, token) {
+  const list = byDepth[depth];
+  const meshes = [];
+  let done = 0;
+  setProgress(0, list.length, label);
+  const queue = [...list];
+  async function worker() {
+    while (queue.length) {
+      if (token !== loadToken) return;
+      const f = queue.shift();
+      const mesh = new SplatMesh({ url: DATA + f, lod: params.get("lod") !== "0" });
+      world.add(mesh);
+      meshes.push(mesh);
+      await mesh.initialized;
+      done++;
+      setProgress(done, list.length, label);
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  return meshes;
+}
+
+function disposeDepth(depth) {
+  for (const m of layers[depth] ?? []) { world.remove(m); m.dispose?.(); }
+  delete layers[depth];
+}
+
+async function setQuality(depth) {
+  const token = ++loadToken;
+  document.getElementById("hud").classList.remove("done");
+  if (!layers[PREVIEW_DEPTH]) {
+    layers[PREVIEW_DEPTH] = await loadDepth(PREVIEW_DEPTH, "プレビュー読み込み中", token);
+  }
+  for (const d of Object.keys(layers).map(Number)) {
+    if (d !== depth && d !== PREVIEW_DEPTH) disposeDepth(d);
+  }
+  if (depth !== PREVIEW_DEPTH && token === loadToken) {
+    const t0 = performance.now();
+    const meshes = await loadDepth(depth, "高精細タイル読み込み中", token);
+    if (token !== loadToken) { meshes.forEach((m) => { world.remove(m); m.dispose?.(); }); return; }
+    layers[depth] = meshes;
+    disposeDepth(PREVIEW_DEPTH); // 高精細が揃ったらプレビューを外す
+    console.log(`depth ${depth} loaded in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+  }
+  if (token === loadToken) {
+    $bar.style.width = "100%";
+    $status.textContent = "読み込み完了";
+    document.getElementById("hud").classList.add("done");
+  }
+}
+
+const initial = Number(params.get("q") ?? (isTouch ? 3 : 4));
+$quality.value = String(initial);
+$quality.addEventListener("change", () => setQuality(Number($quality.value)));
+setQuality(initial);
+
+// ---------- render loop ----------
+let frames = 0, lastT = performance.now(), prevT = performance.now();
+renderer.setAnimationLoop((t) => {
+  const dt = Math.min(0.1, (t - prevT) / 1000); prevT = t;
+  updateControls(dt);
+  renderFrame();
+  frames++;
+  if (t - lastT > 1000) {
+    let n = 0;
+    world.traverse((o) => { if (o instanceof SplatMesh && o.isInitialized) n += o.packedSplats?.numSplats || o.packedSplats?.lodSplats?.numSplats || 0; });
+    $stats.textContent = `${Math.round((frames * 1000) / (t - lastT))} fps ・ 読込済み ${(n / 1e6).toFixed(2)}M splats`;
+    frames = 0; lastT = t;
+  }
+});
+
+// ---------- 色調補正（表示のみ。元データは変更しない）: レンダーターゲット → シェーダで補正 ----------
+const GRADE_DEFAULT = { exposure: 0, shadows: 0, contrast: 1, saturation: 1, temp: 0, tint: 0,
+  r: 1, g: 1, b: 1, satR: 1, satY: 1, satG: 1, satB: 1, satDark: 1 };
+const PRESET = window.GRADE_PRESET || {};
+const grade = { ...GRADE_DEFAULT, ...PRESET, ...JSON.parse(localStorage.getItem("gsGrade2") || "{}") };
+const gradeIds = Object.keys(GRADE_DEFAULT);
+const sign = (v, d) => (v > 0 ? "+" : "") + v.toFixed(d);
+const fmt = (k, v) => (["exposure", "shadows"].includes(k) ? sign(v, 2) : ["temp", "tint"].includes(k) ? sign(v, 0) : v.toFixed(2));
+
+const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: true });
+function resizePostImpl() {
+  const pr = renderer.getPixelRatio();
+  rt.setSize(Math.floor(innerWidth * pr), Math.floor(innerHeight * pr));
+}
+resizePost = resizePostImpl; resizePostImpl();
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tDiffuse: { value: rt.texture }, enabled: { value: 1 },
+    gain: { value: new THREE.Vector3(1, 1, 1) }, gammaExp: { value: 1 }, contrast: { value: 1 },
+    sat: { value: 1 }, satDark: { value: 1 }, hueSat: { value: new THREE.Vector4(1, 1, 1, 1) },
+  },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float enabled; uniform vec3 gain; uniform float gammaExp;
+    uniform float contrast; uniform float sat; uniform float satDark; uniform vec4 hueSat; varying vec2 vUv;
+    float hueOf(vec3 c){ float mx=max(c.r,max(c.g,c.b)), mn=min(c.r,min(c.g,c.b)), d=mx-mn; if(d<1e-5) return 0.0;
+      float h; if(mx==c.r) h=mod((c.g-c.b)/d,6.0); else if(mx==c.g) h=(c.b-c.r)/d+2.0; else h=(c.r-c.g)/d+4.0; return h*60.0; }
+    float hw(float h, float center){ float d=abs(h-center); d=min(d,360.0-d); return exp(-(d*d)/(2.0*28.0*28.0)); }
+    void main(){
+      vec4 t = texture2D(tDiffuse, vUv);
+      vec3 lin = max(t.rgb, 0.0);
+      // レンダーターゲットはリニア → 画面表示用の sRGB に変換してから補正
+      vec3 c = mix(lin * 12.92, 1.055 * pow(lin, vec3(1.0/2.4)) - 0.055, step(0.0031308, lin));
+      if (enabled > 0.5) {
+        float h = hueOf(c); float mx=max(c.r,max(c.g,c.b)), mn=min(c.r,min(c.g,c.b));
+        float chroma = mx - mn;
+        c *= gain;
+        c = pow(max(c, 0.0), vec3(gammaExp));
+        float wR=hw(h,0.0), wY=hw(h,55.0), wG=hw(h,120.0), wB=hw(h,225.0);
+        float s = sat * (1.0 + (wR*(hueSat.x-1.0) + wY*(hueSat.y-1.0) + wG*(hueSat.z-1.0) + wB*(hueSat.w-1.0)) * smoothstep(0.02, 0.12, chroma));
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        // 暗部の色かぶり（夜空などの赤紫ノイズ）を抑える
+        s *= mix(satDark, 1.0, smoothstep(0.04, 0.3, l));
+        c = mix(vec3(l), c, s);
+        c = (c - 0.5) * contrast + 0.5;
+      }
+      gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+    }`,
+  depthTest: false, depthWrite: false,
+});
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+function renderFrame() {
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+}
+let comparing = false;
+function applyGrade() {
+  const u = postMat.uniforms;
+  u.enabled.value = comparing ? 0 : 1;
+  const ev = Math.pow(2, grade.exposure), t = grade.temp / 100, ti = grade.tint / 100;
+  u.gain.value.set(ev * grade.r * (1 + 0.25 * t), ev * grade.g * (1 - 0.25 * ti), ev * grade.b * (1 - 0.25 * t));
+  u.gammaExp.value = Math.pow(2, -grade.shadows);
+  u.contrast.value = grade.contrast;
+  u.sat.value = grade.saturation;
+  u.satDark.value = grade.satDark;
+  u.hueSat.value.set(grade.satR, grade.satY, grade.satG, grade.satB);
+}
+function syncSliders() {
+  for (const k of gradeIds) { const el = document.getElementById("g_" + k); el.value = grade[k]; el.nextElementSibling.textContent = fmt(k, grade[k]); }
+}
+for (const k of gradeIds) {
+  const el = document.getElementById("g_" + k), val = el.nextElementSibling;
+  el.addEventListener("input", () => {
+    grade[k] = Number(el.value); val.textContent = fmt(k, grade[k]);
+    localStorage.setItem("gsGrade2", JSON.stringify(grade)); applyGrade();
+  });
+  el.addEventListener("dblclick", () => { el.value = { ...GRADE_DEFAULT, ...PRESET }[k]; el.dispatchEvent(new Event("input")); });
+  el.addEventListener("keydown", (e) => e.stopPropagation());
+}
+syncSliders();
+document.getElementById("g_reset").onclick = () => {
+  Object.assign(grade, GRADE_DEFAULT, PRESET); localStorage.removeItem("gsGrade2"); syncSliders(); applyGrade();
+};
+const $cmp = document.getElementById("g_compare");
+const cmpOn = () => { comparing = true; applyGrade(); }, cmpOff = () => { comparing = false; applyGrade(); };
+$cmp.addEventListener("pointerdown", cmpOn); $cmp.addEventListener("pointerup", cmpOff); $cmp.addEventListener("pointerleave", cmpOff);
+applyGrade();
+// 計測用: 現在の画面（補正前）の画素を返す
+window.__readFrame = () => {
+  const raw = new Uint16Array(rt.width * rt.height * 4); renderer.readRenderTargetPixels(rt, 0, 0, rt.width, rt.height, raw);
+  const buf = new Float32Array(raw.length);
+  const toS = (x) => (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055);
+  for (let i = 0; i < raw.length; i++) buf[i] = (i % 4 === 3) ? 1 : toS(Math.max(0, THREE.DataUtils.fromHalfFloat(raw[i])));
+  return { w: rt.width, h: rt.height, buf }; // sRGB 0..1（補正前）
+};
+window.__viewer = { scene, camera, look, world, layers, spark, grade, applyGrade, syncSliders };
+</script>
+</body>
+</html>
