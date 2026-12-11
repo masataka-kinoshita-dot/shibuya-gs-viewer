@@ -348,7 +348,7 @@ async function setQuality(depth) {
   }
 }
 
-const initial = Number(params.get("q") ?? (isTouch ? 3 : 4));
+const initial = Number(params.get("q") ?? (isTouch ? 3 : 6));
 $quality.value = String(initial);
 $quality.addEventListener("change", () => setQuality(Number($quality.value)));
 setQuality(initial);
